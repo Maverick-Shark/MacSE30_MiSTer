@@ -18,6 +18,7 @@ module se30_machine #(
   input         phi1,
   input         phi2,
   input         reset_n,
+  input         video_reset_n,         // built-in screen timing can run during CPU reset
   input   [1:0] ram_size,              // the SIMMs: 0 = 8, 1 = 16, 2 = 32, 3 = 64 MB (se30_simms; the top latches it at reset)
 
   // the memory port, to se30_sdram
@@ -514,12 +515,12 @@ module se30_machine #(
   end else begin : g_se30
     assign vr_req = 1'b0; assign vr_we = 1'b0; assign vr_addr = 23'h0; assign vr_be = 4'h0; assign vr_wdata = 32'h0;
     assign card_irq_n = 1'b1; assign nb_dsack_n = 2'b11; assign nb_rdata = 32'h0; assign nb_berr = 1'b0; assign nb_tm = 2'b11;
-    assign rgb = {24{~vidout}};
+    assign rgb = {24{reset_n && !vidout}};
     assign dbg_card = 64'd0;
     assign dbg_tr_data = 64'd0; assign dbg_tr_wptr = 10'd0;
-    assign vid_sel = slot_sel && (cpu_addr[31:24] == 8'hFE);
+    assign vid_sel = reset_n && slot_sel && (cpu_addr[31:24] == 8'hFE);
     se30_video #(.DECLROM_HEX(DECLROM_HEX), .V_TOTAL(V_TOTAL)) video (
-      .clk(clk), .c16_en(c16_en), .reset_n(reset_n),
+      .clk(clk), .c16_en(c16_en), .reset_n(video_reset_n),
       .declrom_we(declrom_we), .declrom_waddr(declrom_waddr), .declrom_wdata(declrom_wdata),
       .sel(vid_sel), .as_n(cpu_as_n), .ds_n(cpu_ds_n), .rw(cpu_rw_n), .addr(cpu_addr[16:0]),
       .din(dev_wdata), .dout(vid_dout), .dsack0_n(vid_dsack0_n),

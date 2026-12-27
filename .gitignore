@@ -46,3 +46,5 @@ __pycache__/
 *.rom
 *.ROM
 !releases/*.rom
+
+/generated_ch96/

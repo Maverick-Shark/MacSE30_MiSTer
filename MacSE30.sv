@@ -23,14 +23,22 @@
 
 module emu
 (
+`ifdef MISTER_CHAMELEON96
+	`include "template/sys/emu_ports.vh"
+`else
 	`include "sys/emu_ports.vh"
+`endif
 );
 
 assign ADC_BUS  = 'Z;
 assign USER_OUT = '1;
 assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
+`ifdef MISTER_CHAMELEON96
+assign DDRAM_CLK = clk_sys;
+`else
 assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
+`endif
 
 assign VGA_SL = 0;
 assign VGA_F1 = 0;
@@ -97,9 +105,13 @@ localparam CONF_STR = {
 `ifdef MACIICX
 	"O[18],Model,IIcx,IIx;",
 `endif
+`ifdef MISTER_CHAMELEON96
+	"O[11:10],Memory,8 MB,16 MB,32 MB (PSRAM);",
+`else
 	"h0O[11:10],Memory,8 MB,16 MB;",
 	"h1O[11:10],Memory,8 MB,16 MB,32 MB;",
 	"h2O[11:10],Memory,8 MB,16 MB,32 MB,64 MB;",
+`endif
 	"-;",
 	"P1,Audio & Video;",
 	"P1-;",
@@ -189,6 +201,9 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(6)) hps_io
 	.status(status),
 	.status_menumask(menumask),
 	.sdram_sz(sdram_sz),
+`ifdef MISTER_CHAMELEON96
+	.ioctl_upload_req(1'b0),
+`endif
 
 	.ps2_key(ps2_key),
 	.ps2_mouse(ps2_mouse),
@@ -259,10 +274,13 @@ iicx_power iicx_power
 	.off(pwr_off), .restart(pwr_restart)
 );
 
-// the machine is held in reset until the ROM, the SDRAM and the PRAM are ready, and while it is off
+// Keep the machine in reset until ROM, RAM and PRAM are ready and while powered off.
 reg rom_loaded = 0;
+`ifndef MISTER_CHAMELEON96
 always @(posedge clk_sys) if (ioctl_download && ioctl_index[7:0] == 8'h00) rom_loaded <= 1'b1;
+`endif
 
+wire sdram_ready, pram_ready, pram_restart;
 reg [15:0] rst_cnt = '1;
 always @(posedge clk_sys) begin
 	if (!lock_s[1] || !rom_loaded || !sdram_ready || status[0] || buttons[1] || RESET || ioctl_download ||
@@ -273,11 +291,16 @@ always @(posedge clk_sys) begin
 	else machine_reset_n <= 1;
 end
 
+`ifdef MISTER_CHAMELEON96
+// The first 16 MiB fit in reserved DDR. Unit 2 on the SIMM bus is dual QPI.
+wire [1:0] mem_max = 2'd2;
+`else
 // the memory size changes only while the machine is held in reset; the OSD offers what the SDRAM
 // module holds (64 MB only when the training found its second chip clean), an old setting clamped to it
 wire        c1_ok;
 wire  [1:0] mem_max = (!sdram_sz[15] || sdram_sz[1:0] < 2'd2) ? 2'd1 :
                       (sdram_sz[1:0] == 2'd2 || !c1_ok)        ? 2'd2 : 2'd3;
+`endif
 // menumask bit 3: a setting taken at reset differs from the running machine's - the OSD's "Changes pending"
 wire        settings_pending;
 assign      menumask = {12'd0, settings_pending, mem_max == 2'd3, mem_max == 2'd2, mem_max == 2'd1};
@@ -298,7 +321,7 @@ end
 assign      settings_pending = (ram_size != ram_osd) || (iix != iix_osd) || wipe_armed;
 
 // persistent PRAM
-wire        pram_sd_rd, pram_sd_wr, pram_ready, pram_restart;
+wire        pram_sd_rd, pram_sd_wr;
 wire [15:0] pram_sd_din;
 wire        pram_h_we, pram_wr;
 wire  [7:0] pram_h_addr, pram_h_wdata, pram_h_raddr, pram_h_rdata;
@@ -351,13 +374,42 @@ reg  [12:0] declrom_waddr;
 reg   [7:0] declrom_wdata, dr_hi;
 assign ioctl_wait = dl_req || dr_second;
 
+`ifdef MISTER_CHAMELEON96
+// Require exactly 256 KiB in ascending word order. A truncated, wrapped
+// or overlong download cannot release the processor onto stale data.
+reg [17:0] rom_words = 0;
+reg rom_bad = 0;
+always @(posedge clk_sys) begin
+    if ((!ioctl_download || !boot0) && !dl_req) begin
+        rom_words <= 0;
+        rom_bad <= 0;
+    end
+    if (ioctl_wr && ioctl_download && boot0) begin
+        rom_loaded <= 0;
+        if (rom_words[17] || ioctl_addr != {9'd0,rom_words[16:0],1'b0})
+            rom_bad <= 1;
+        else if (!rom_bad) begin
+            dl_req <= 1;
+            dl_addr <= {7'd0,ioctl_addr[17:1]};
+            dl_data <= {ioctl_dout[7:0],ioctl_dout[15:8]};
+        end
+    end else if (dl_req && dl_ack) begin
+        dl_req <= 0;
+        rom_words <= rom_words + 1'd1;
+        if (&rom_words[16:0] && !rom_bad) rom_loaded <= 1;
+    end
+end
+`endif
+
 always @(posedge clk_sys) begin
 	declrom_we <= 0;
+`ifndef MISTER_CHAMELEON96
 	if (ioctl_wr && ioctl_download && boot0) begin
 		dl_req  <= 1;
 		dl_addr <= 24'hC00000 + ioctl_addr[18:1];
 		dl_data <= {ioctl_dout[7:0], ioctl_dout[15:8]};
 	end else if (dl_req && dl_ack) dl_req <= 0;
+`endif
 
 	if (ioctl_wr && ioctl_download && boot1) begin
 		declrom_we <= 1; declrom_waddr <= {ioctl_addr[12:1], 1'b0}; declrom_wdata <= ioctl_dout[7:0];
@@ -606,13 +658,15 @@ se30_flp_dkmux flp_dkmux
 	.dk_req(dk_req), .dk_we(dk_we), .dk_addr(dk_addr), .dk_wdata(dk_wdata), .dk_rdata(dk_rdata), .dk_ack(dk_ack)
 );
 
-// SDRAM
-wire        sdram_ready;
+// Main memory
 wire        mem_start, mem_req, mem_we, mem_ack;
 wire [24:0] mem_addr;
 wire  [3:0] mem_be;
 wire [31:0] mem_wdata, mem_rdata;
 
+`ifdef MISTER_CHAMELEON96
+`include "rtl/ch96/se30_ports.vh"
+`else
 se30_sdram sdram
 (
 	.clk(clk_mem), .clk_sdc(clk_sdc), .clk_capa(clk_capa), .clk_capb(clk_capb), .phi(phi), .reset_n(pll_locked),
@@ -630,6 +684,7 @@ se30_sdram sdram
 	.sd_dqm({SDRAM_DQMH, SDRAM_DQML}), .sd_cs_n(SDRAM_nCS), .sd_ras_n(SDRAM_nRAS),
 	.sd_cas_n(SDRAM_nCAS), .sd_we_n(SDRAM_nWE)
 );
+`endif
 
 // the logic board
 wire        vidout, hsync_n, vsync_n, hblank, vblank;
@@ -641,6 +696,12 @@ se30_mouse_speed mouse_speed (.clk(clk_sys), .speed(status[7:6]), .ps2_in(ps2_mo
 se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .IICX(IICX)) machine
 (
 	.clk(clk_sys), .clk_k(1'b0), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size),
+`ifdef MISTER_CHAMELEON96
+    // Keep sync and OSD alive while waiting for the ROM or RAM calibration.
+    .video_reset_n(lock_s[1]),
+`else
+    .video_reset_n(machine_reset_n),
+`endif
 	.mem_start(mem_start), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),
 	.mem_be(mem_be), .mem_wdata(mem_wdata), .mem_rdata(mem_rdata), .mem_ack(mem_ack),
 	.declrom_we(declrom_we), .declrom_waddr(declrom_waddr), .declrom_wdata(declrom_wdata),
