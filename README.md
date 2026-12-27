@@ -1,5 +1,7 @@
 # Macintosh SE/30, IIcx and IIci for the [MiSTer Board](https://github.com/MiSTer-devel/Main_MiSTer/wiki)
 
+**Chameleon96**  ·  [SE/30 installation, memory options and build instructions](CH96.md)
+
 Emulation cores for the **Apple Macintosh SE/30**, the **Macintosh IIcx** and the **Macintosh IIci**
 running on MiSTer FPGA. The IIcx is the SE/30's machine in a desktop case, with NuBus slots in
 place of the built-in screen; the IIci is the 25 MHz 68030 Macintosh with built-in video. All
